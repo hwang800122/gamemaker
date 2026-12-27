@@ -1,0 +1,10 @@
+# Android / Gradle
+tarot/android/.gradle/
+tarot/android/local.properties
+tarot/android/**/build/
+*.iml
+.DS_Store
+
+# 로컬 설정/키 파일
+*.local.json
+config.json
