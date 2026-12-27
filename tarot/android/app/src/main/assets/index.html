@@ -38,7 +38,8 @@
       color: var(--text);
       background: rgba(255,255,255,0.08);
     }
-    input { flex: 1 1 220px; }
+    input { flex: 1 1 200px; }
+    select option { background: #14192b; color: var(--text); }
     button { cursor: pointer; background: rgba(229, 193, 88, 0.2); border-color: var(--accent); }
     button:disabled { opacity: 0.45; cursor: not-allowed; }
     .grid {
@@ -48,6 +49,7 @@
     }
     .card-slot {
       position: relative;
+      width: 100%;
       aspect-ratio: 5 / 8;
       border-radius: 8px;
       overflow: hidden;
@@ -65,7 +67,7 @@
     }
     .picked-list { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
     .picked-card { text-align: center; font-size: 12px; }
-    .picked-card img { width: 100%; aspect-ratio: 5 / 8; object-fit: cover; border-radius: 8px; }
+    .picked-card .card-slot { margin: 0 auto 6px; }
     .rev { transform: rotate(180deg); }
     .muted { color: #b8bfd6; font-size: 13px; }
     pre { white-space: pre-wrap; word-break: break-word; margin: 0; font-family: inherit; line-height: 1.5; }
@@ -86,16 +88,19 @@
       </div>
       <div class="row">
         <select id="mode">
+          <option value="gemini" selected>Gemini 직접 호출 (REST)</option>
           <option value="mock">로컬 테스트 (LLM 없이)</option>
           <option value="relay">릴레이 서버 (POST /api/reading)</option>
-          <option value="direct">직접 호출 (테스트용 키 노출 주의)</option>
+          <option value="direct">직접 호출 (OpenAI 호환)</option>
         </select>
-        <input id="endpoint" placeholder="릴레이 URL 또는 LLM API 엔드포인트" value="/api/reading" />
-        <input id="apiKey" type="password" placeholder="직접 호출 시 API 키" style="display:none;" />
+        <input id="endpoint" placeholder="모델명 (예: gemini-2.5-flash) 또는 URL" value="gemini-2.5-flash" />
+        <input id="apiKey" type="password" placeholder="Gemini API 키" />
+        <button id="clearKeyBtn" type="button">키 삭제</button>
       </div>
       <div class="row">
         <button id="shuffleBtn" type="button">셔플 &amp; 정역 재배치</button>
         <button id="askBtn" type="button" disabled>선택 결과로 풀이 요청 (0/3)</button>
+        <span id="quotaLabel" class="muted" style="align-self:center;"></span>
       </div>
     </div>
 
@@ -130,6 +135,8 @@
       pivot: "linear-gradient(160deg, #3a1c2a, #7d4332)"
     };
     const IMG_BASE = "./cards_output";
+    const DAILY_LIMIT_DEFAULT = 20;
+    const GEMINI_MODEL_DEFAULT = "gemini-2.5-flash";
 
     let deck = [];
     let picked = [];
@@ -138,6 +145,38 @@
 
     function cardImgSrc(id) {
       return `${IMG_BASE}/card_${String(id).padStart(2, "0")}.webp`;
+    }
+
+    function todayKey() {
+      const d = new Date();
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    }
+
+    function getDailyLimit() {
+      return Number(localStorage.getItem("tarot_daily_limit") || DAILY_LIMIT_DEFAULT);
+    }
+
+    function getDailyCount() {
+      return Number(localStorage.getItem(`tarot_calls_${todayKey()}`) || "0");
+    }
+
+    function incDailyCount() {
+      const next = getDailyCount() + 1;
+      localStorage.setItem(`tarot_calls_${todayKey()}`, String(next));
+      renderQuota();
+      return next;
+    }
+
+    function renderQuota() {
+      el("quotaLabel").textContent = `오늘 호출: ${getDailyCount()} / ${getDailyLimit()}회`;
+    }
+
+    function saveSettings() {
+      const key = el("apiKey").value.trim();
+      const ep = el("endpoint").value.trim();
+      if (key) localStorage.setItem("tarot_gemini_key", key);
+      if (ep) localStorage.setItem("tarot_endpoint", ep);
+      localStorage.setItem("tarot_mode", el("mode").value);
     }
 
     function shuffleDeck() {
@@ -196,13 +235,16 @@
         const box = document.createElement("div");
         box.className = "picked-card";
         if (!c) {
-          box.innerHTML = `<div class="card-slot" style="margin:0 auto 6px;"></div><div class="muted">${i + 1}번 대기</div>`;
+          box.innerHTML = `<div class="card-slot"></div><div class="muted">${i + 1}번 대기</div>`;
         } else {
+          const slot = document.createElement("div");
+          slot.className = "card-slot";
           const img = document.createElement("img");
           img.src = cardImgSrc(c.id);
           img.alt = c.name;
           if (c.reversed) img.classList.add("rev");
-          box.appendChild(img);
+          slot.appendChild(img);
+          box.appendChild(slot);
           box.insertAdjacentHTML("beforeend", `<div><strong>${i + 1}. ${c.name}</strong></div><div class="muted">${c.reversed ? "역방향" : "정방향"}</div>`);
         }
         list.appendChild(box);
@@ -234,6 +276,12 @@
         };
       }
 
+      const limit = getDailyLimit();
+      if (getDailyCount() >= limit) {
+        throw new Error(`오늘 호출 한도(${limit}회)에 도달했습니다.`);
+      }
+      saveSettings();
+
       if (mode === "relay") {
         const res = await fetch(endpoint, {
           method: "POST",
@@ -241,10 +289,44 @@
           body: JSON.stringify(payload)
         });
         if (!res.ok) throw new Error(`릴레이 오류: ${res.status}`);
+        incDailyCount();
         return res.json();
       }
 
-      const apiKey = el("apiKey").value.trim();
+      const apiKey = el("apiKey").value.trim() || localStorage.getItem("tarot_gemini_key") || "";
+      if (!apiKey) throw new Error("API 키를 입력해 주세요.");
+
+      if (mode === "gemini") {
+        const model = (endpoint && !endpoint.startsWith("http")) ? endpoint : GEMINI_MODEL_DEFAULT;
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+        const prompt = [
+          "당신은 타로 포춘텔러입니다. 반드시 JSON만 반환하세요.",
+          '스키마: {"mood":"radiant|grounded|storm|mystic|pivot","summary":"","synthesis":"","action":""}',
+          `입력: ${JSON.stringify(payload)}`
+        ].join("\n");
+
+        const res = await fetch(url, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": apiKey
+          },
+          body: JSON.stringify({
+            contents: [{ role: "user", parts: [{ text: prompt }] }],
+            generationConfig: {
+              temperature: 0.7,
+              maxOutputTokens: 700,
+              responseMimeType: "application/json"
+            }
+          })
+        });
+        if (!res.ok) throw new Error(`Gemini 호출 오류: ${res.status}`);
+        const data = await res.json();
+        const raw = data.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
+        incDailyCount();
+        return JSON.parse(raw);
+      }
+
       const res = await fetch(endpoint, {
         method: "POST",
         headers: {
@@ -253,24 +335,49 @@
         },
         body: JSON.stringify({
           model: "gpt-4o-mini",
+          max_tokens: 700,
           response_format: { type: "json_object" },
           messages: [
-            { role: "system", content: "당신은 타로 포춘텔러입니다. JSON으로만 답하세요: {\"mood\":\"radiant|grounded|storm|mystic|pivot\",\"summary\":\"\",\"synthesis\":\"\",\"action\":\"\"}" },
+            { role: "system", content: '당신은 타로 포춘텔러입니다. JSON으로만 답하세요: {"mood":"radiant|grounded|storm|mystic|pivot","summary":"","synthesis":"","action":""}' },
             { role: "user", content: JSON.stringify(payload) }
           ]
         })
       });
       if (!res.ok) throw new Error(`직접 호출 오류: ${res.status}`);
       const data = await res.json();
+      incDailyCount();
       return JSON.parse(data.choices?.[0]?.message?.content || "{}");
     }
 
-    el("mode").onchange = () => {
-      const isDirect = el("mode").value === "direct";
-      el("apiKey").style.display = isDirect ? "inline-block" : "none";
-      if (el("mode").value === "relay" && el("endpoint").value.startsWith("http")) {
+    function syncModeUi() {
+      const m = el("mode").value;
+      const showKey = (m === "direct" || m === "gemini");
+      el("apiKey").style.display = showKey ? "inline-block" : "none";
+      el("clearKeyBtn").style.display = showKey ? "inline-block" : "none";
+      if (m === "gemini" && (!el("endpoint").value.trim() || el("endpoint").value.trim() === "/api/reading")) {
+        el("endpoint").value = GEMINI_MODEL_DEFAULT;
+      }
+      if (m === "relay" && !el("endpoint").value.trim().startsWith("http")) {
         el("endpoint").value = "/api/reading";
       }
+      localStorage.setItem("tarot_mode", m);
+    }
+
+    const savedMode = localStorage.getItem("tarot_mode");
+    const savedKey = localStorage.getItem("tarot_gemini_key");
+    const savedEp = localStorage.getItem("tarot_endpoint");
+    if (savedMode) el("mode").value = savedMode;
+    if (savedKey) el("apiKey").value = savedKey;
+    if (savedEp) el("endpoint").value = savedEp;
+    syncModeUi();
+    renderQuota();
+
+    el("mode").onchange = syncModeUi;
+    el("apiKey").onchange = saveSettings;
+    el("endpoint").onchange = saveSettings;
+    el("clearKeyBtn").onclick = () => {
+      localStorage.removeItem("tarot_gemini_key");
+      el("apiKey").value = "";
     };
 
     el("shuffleBtn").onclick = shuffleDeck;
