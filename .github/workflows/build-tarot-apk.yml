@@ -21,6 +21,9 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: android-actions/setup-android@v4
+      - name: Accept Android SDK Licenses
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
       - name: Ensure Gradle Wrapper
         run: |
           if [ ! -f ./gradlew ]; then
