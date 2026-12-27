@@ -488,6 +488,7 @@
       } catch (err) {
         el("moodLabel").textContent = "오류 발생";
         el("resultText").textContent = err.message;
+        alert(`오류 발생:\n${err.message}`);
       } finally {
         el("askBtn").disabled = picked.length !== 3;
       }
