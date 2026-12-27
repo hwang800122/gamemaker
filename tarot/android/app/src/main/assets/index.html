@@ -29,6 +29,28 @@
       padding: 14px;
       margin-bottom: 14px;
     }
+    .top-bar {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .icon-btn {
+      padding: 8px 12px;
+      font-size: 13px;
+      white-space: nowrap;
+      background: rgba(255,255,255,0.08);
+      border-color: rgba(255,255,255,0.22);
+    }
+    .icon-btn[aria-expanded="true"] {
+      background: rgba(229, 193, 88, 0.2);
+      border-color: var(--accent);
+    }
+    .settings-drawer {
+      margin-top: 12px;
+      padding-top: 12px;
+      border-top: 1px solid rgba(255,255,255,0.12);
+    }
     .row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
     input, select, button {
       border-radius: 10px;
@@ -76,8 +98,14 @@
 <body>
   <div class="wrap">
     <div class="panel">
-      <h2 style="margin:0 0 6px;">메이저 22장 타로</h2>
-      <div class="muted">질문을 적고 뒷면 22장 중 3장을 순서대로 뽑아보세요.</div>
+      <div class="top-bar">
+        <div>
+          <h2 style="margin:0 0 6px;">메이저 22장 타로</h2>
+          <div class="muted">질문을 적고 뒷면 22장 중 3장을 순서대로 뽑아보세요.</div>
+        </div>
+        <button id="settingsBtn" type="button" class="icon-btn" aria-expanded="false" aria-controls="settingsDrawer">⚙ 설정</button>
+      </div>
+
       <div class="row">
         <input id="question" placeholder="예: 다음 시험 준비에서 가장 먼저 잡을 루틴은?" />
         <select id="persona">
@@ -86,21 +114,27 @@
           <option value="analyst">냉철한 분석가</option>
         </select>
       </div>
-      <div class="row">
-        <select id="mode">
-          <option value="gemini" selected>Gemini 직접 호출 (REST)</option>
-          <option value="mock">로컬 테스트 (LLM 없이)</option>
-          <option value="relay">릴레이 서버 (POST /api/reading)</option>
-          <option value="direct">직접 호출 (OpenAI 호환)</option>
-        </select>
-        <input id="endpoint" placeholder="모델명 (예: gemini-2.5-flash) 또는 URL" value="gemini-2.5-flash" />
-        <input id="apiKey" type="password" placeholder="Gemini API 키" />
-        <button id="clearKeyBtn" type="button">키 삭제</button>
+
+      <div id="settingsDrawer" class="settings-drawer" style="display:none;">
+        <div class="row" style="margin-top:0;">
+          <select id="mode">
+            <option value="gemini" selected>Gemini 직접 호출 (REST)</option>
+            <option value="mock">로컬 테스트 (LLM 없이)</option>
+            <option value="relay">릴레이 서버 (POST /api/reading)</option>
+            <option value="direct">직접 호출 (OpenAI 호환)</option>
+          </select>
+          <input id="endpoint" placeholder="모델명 (예: gemini-3.5-flash-lite) 또는 URL" value="gemini-3.5-flash-lite" />
+        </div>
+        <div class="row">
+          <input id="apiKey" type="password" placeholder="Gemini API 키" />
+          <button id="clearKeyBtn" type="button">키 삭제</button>
+          <span id="quotaLabel" class="muted" style="align-self:center;"></span>
+        </div>
       </div>
+
       <div class="row">
         <button id="shuffleBtn" type="button">셔플 &amp; 정역 재배치</button>
         <button id="askBtn" type="button" disabled>선택 결과로 풀이 요청 (0/3)</button>
-        <span id="quotaLabel" class="muted" style="align-self:center;"></span>
       </div>
     </div>
 
@@ -136,7 +170,7 @@
     };
     const IMG_BASE = "./cards_output";
     const DAILY_LIMIT_DEFAULT = 20;
-    const GEMINI_MODEL_DEFAULT = "gemini-2.5-flash";
+    const GEMINI_MODEL_DEFAULT = "gemini-3.5-flash-lite";
 
     let deck = [];
     let picked = [];
@@ -169,6 +203,12 @@
 
     function renderQuota() {
       el("quotaLabel").textContent = `오늘 호출: ${getDailyCount()} / ${getDailyLimit()}회`;
+    }
+
+    function setSettingsOpen(open) {
+      el("settingsDrawer").style.display = open ? "block" : "none";
+      el("settingsBtn").setAttribute("aria-expanded", open ? "true" : "false");
+      el("settingsBtn").textContent = open ? "✕ 닫기" : "⚙ 설정";
     }
 
     function saveSettings() {
@@ -300,31 +340,61 @@
         const model = (endpoint && !endpoint.startsWith("http")) ? endpoint : GEMINI_MODEL_DEFAULT;
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
         const prompt = [
-          "당신은 타로 포춘텔러입니다. 반드시 JSON만 반환하세요.",
+          "당신은 타로 포춘텔러입니다. 반드시 순수 JSON만 반환하세요.",
           '스키마: {"mood":"radiant|grounded|storm|mystic|pivot","summary":"","synthesis":"","action":""}',
           `입력: ${JSON.stringify(payload)}`
         ].join("\n");
 
-        const res = await fetch(url, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "x-goog-api-key": apiKey
-          },
-          body: JSON.stringify({
-            contents: [{ role: "user", parts: [{ text: prompt }] }],
-            generationConfig: {
-              temperature: 0.7,
-              maxOutputTokens: 700,
-              responseMimeType: "application/json"
-            }
-          })
-        });
-        if (!res.ok) throw new Error(`Gemini 호출 오류: ${res.status}`);
-        const data = await res.json();
-        const raw = data.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 15000);
+
+        let res;
+        try {
+          res = await fetch(url, {
+            method: "POST",
+            signal: controller.signal,
+            headers: {
+              "Content-Type": "application/json",
+              "x-goog-api-key": apiKey
+            },
+            body: JSON.stringify({
+              contents: [{ role: "user", parts: [{ text: prompt }] }],
+              generationConfig: {
+                temperature: 0.7,
+                maxOutputTokens: 700,
+                responseMimeType: "application/json"
+              }
+            })
+          });
+        } catch (e) {
+          throw new Error(e.name === "AbortError" ? "응답 시간 초과 (15초)" : `네트워크/요청 실패: ${e.message}`);
+        } finally {
+          clearTimeout(timer);
+        }
+
+        const text = await res.text();
+        if (!res.ok) {
+          throw new Error(`Gemini 호출 오류 (${res.status}): ${text.slice(0, 300)}`);
+        }
+
+        const data = JSON.parse(text);
+        const raw = data.candidates?.[0]?.content?.parts?.[0]?.text || "";
+        if (!raw) {
+          throw new Error(`빈 응답 수신: ${text.slice(0, 300)}`);
+        }
+
+        const cleaned = raw.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
         incDailyCount();
-        return JSON.parse(raw);
+        try {
+          return JSON.parse(cleaned);
+        } catch {
+          return {
+            mood: fallbackMood(payload.cards),
+            summary: "JSON 파싱 실패 (원문 표시)",
+            synthesis: cleaned,
+            action: "응답 형식을 확인해 주세요."
+          };
+        }
       }
 
       const res = await fetch(endpoint, {
@@ -372,6 +442,10 @@
     syncModeUi();
     renderQuota();
 
+    el("settingsBtn").onclick = () => {
+      const isOpen = el("settingsDrawer").style.display !== "none";
+      setSettingsOpen(!isOpen);
+    };
     el("mode").onchange = syncModeUi;
     el("apiKey").onchange = saveSettings;
     el("endpoint").onchange = saveSettings;
